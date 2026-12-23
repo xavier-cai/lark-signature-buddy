@@ -7,6 +7,7 @@ import { DEFAULT_COLOR_MAPPING_GAMMA } from './color-mapping.js';
 export const SIGNATURE_RECIPE_NAME = 'lark-signature-buddy';
 export const SIGNATURE_RECIPE_VERSION = 1;
 export const SIGNATURE_RECIPE_PREFIX = `LSB${SIGNATURE_RECIPE_VERSION}:`;
+export const COLOR_RESTORATION_RECIPE_VERSION = 2;
 export const SIGNATURE_RECIPE_BYTE_LENGTH = 41;
 export const SIGNATURE_RECIPE_TOKEN_MAX_LENGTH = 64;
 
@@ -137,6 +138,7 @@ export function validateSignatureRecipe(value) {
       'gapRatio',
       'colorMapping',
       'colorMappingGamma',
+      'colorRestoration',
       'output',
       'transport',
     ],
@@ -145,8 +147,14 @@ export function validateSignatureRecipe(value) {
   if (value.protocol !== SIGNATURE_RECIPE_NAME) {
     fail(`protocol 必须是 ${SIGNATURE_RECIPE_NAME}`);
   }
-  if (value.version !== SIGNATURE_RECIPE_VERSION) {
-    fail(`仅支持 V${SIGNATURE_RECIPE_VERSION}，收到 V${String(value.version)}`);
+  if (typeof value.colorRestoration !== 'boolean') {
+    fail('colorRestoration 必须是 boolean');
+  }
+  const expectedVersion = value.colorRestoration
+    ? COLOR_RESTORATION_RECIPE_VERSION
+    : SIGNATURE_RECIPE_VERSION;
+  if (value.version !== expectedVersion) {
+    fail('version 与 colorRestoration 不一致');
   }
 
   assertExactKeys(value.source, ['width', 'height', 'animated', 'frames'], 'source');
@@ -211,12 +219,15 @@ export function createSignatureRecipe({
   gapRatio,
   colorMapping,
   colorMappingGamma = DEFAULT_COLOR_MAPPING_GAMMA,
+  colorRestoration = false,
   outputSize,
   contentRect,
 }) {
   return validateSignatureRecipe({
     protocol: SIGNATURE_RECIPE_NAME,
-    version: SIGNATURE_RECIPE_VERSION,
+    version: colorRestoration
+      ? COLOR_RESTORATION_RECIPE_VERSION
+      : SIGNATURE_RECIPE_VERSION,
     source: {
       width: sourceWidth,
       height: sourceHeight,
@@ -234,6 +245,7 @@ export function createSignatureRecipe({
     gapRatio: quantizeNormalized(gapRatio),
     colorMapping,
     colorMappingGamma,
+    colorRestoration,
     output: {
       width: outputSize,
       height: outputSize,
@@ -256,7 +268,7 @@ export function encodeSignatureRecipe(recipe) {
   const view = new DataView(bytes.buffer);
   bytes[0] = 0x4c;
   bytes[1] = 0x53;
-  bytes[2] = SIGNATURE_RECIPE_VERSION;
+  bytes[2] = value.version;
   bytes[3] =
     MODE_TO_CODE.get(value.mode) |
     (gammaToCode(value.colorMappingGamma) << GAMMA_SHIFT) |
@@ -284,7 +296,7 @@ export function encodeSignatureRecipe(recipe) {
   bytes[34] = FORMAT_TO_CODE.get(value.output.format);
   view.setUint16(35, value.source.frames);
   view.setUint32(37, crc32(bytes.subarray(0, 37)));
-  const token = `${SIGNATURE_RECIPE_PREFIX}${encodeBase64Url(bytes)}`;
+  const token = `LSB${value.version}:${encodeBase64Url(bytes)}`;
   if (token.length > SIGNATURE_RECIPE_TOKEN_MAX_LENGTH) fail('编码超过长度上限');
   return token;
 }
@@ -293,8 +305,8 @@ export function decodeSignatureRecipe(token) {
   const match = /^LSB(\d+):([A-Za-z0-9_-]+)$/.exec(token);
   if (!match) fail('缺少完整协议标记');
   const markerVersion = Number(match[1]);
-  if (markerVersion !== SIGNATURE_RECIPE_VERSION) {
-    fail(`仅支持 V${SIGNATURE_RECIPE_VERSION}，收到 V${markerVersion}`);
+  if (![SIGNATURE_RECIPE_VERSION, COLOR_RESTORATION_RECIPE_VERSION].includes(markerVersion)) {
+    fail(`仅支持 V1 或 V2，收到 V${markerVersion}`);
   }
   const bytes = decodeBase64Url(match[2]);
   if (bytes.length !== SIGNATURE_RECIPE_BYTE_LENGTH) {
@@ -335,6 +347,7 @@ export function decodeSignatureRecipe(token) {
     colorMappingGamma: codeToGamma(
       (bytes[3] & GAMMA_MASK) >> GAMMA_SHIFT,
     ),
+    colorRestoration: markerVersion === COLOR_RESTORATION_RECIPE_VERSION,
     output: {
       width: view.getUint16(32),
       height: view.getUint16(32),

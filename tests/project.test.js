@@ -34,6 +34,7 @@ import {
   preprocessLarkSignature,
   renderLarkMobile,
   renderLarkPc,
+  restoreLarkSignature,
 } from '@lark-signature-buddy/core/color-mapping';
 import {
   generateAndUploadTiles,
@@ -198,6 +199,65 @@ test('gamma brightens G RGB without changing mobile alpha', () => {
   assert.equal(brightened[3], baseline[3]);
 });
 
+function onWhite(rgba) {
+  return Array.from(rgba.subarray(0, 3), (channel) =>
+    Math.round(255 - ((255 - channel) * rgba[3]) / 255));
+}
+
+test('restores representable dark blue, tint blue and white on desktop', () => {
+  const source = Uint8ClampedArray.from([
+    0, 23, 179, 255,
+    51, 112, 255, 255,
+    255, 255, 255, 255,
+    0, 0, 0, 128,
+    3, 6, 9, 0,
+  ]);
+  const output = new Uint8ClampedArray(source.length);
+  assert.equal(restoreLarkSignature(source, output), output);
+  const desktop = renderLarkPc(output);
+  assert.deepEqual(
+    Array.from({ length: 5 }, (_, i) => onWhite(desktop.subarray(i * 4))),
+    [[0, 23, 179], [51, 112, 255], [255, 255, 255], [127, 127, 127], [255, 255, 255]],
+  );
+  assert.equal(output[11], 0);
+  assert.equal(output[19], 0);
+});
+
+test('approximates a P3R cyan outside the desktop tint gamut', () => {
+  const cyan = [13, 213, 253];
+  const input = Uint8ClampedArray.from([...cyan, 255]);
+  const projected = onWhite(renderLarkPc(restoreLarkSignature(input)));
+  const squaredError = (rgb) =>
+    rgb.reduce((sum, channel, index) => sum + (channel - cyan[index]) ** 2, 0);
+  const legacy = onWhite(renderLarkPc(preprocessLarkSignature(input)));
+  assert.ok(squaredError(projected) < squaredError(legacy) / 2);
+  // On white, a pixel with red <= 13 needs to be nearly opaque; the tint
+  // can only produce green <= 112 when fully opaque.
+  assert.notDeepEqual(projected, cyan);
+});
+
+test('restoration sizes its output to the RGBA view rather than its backing buffer', (t) => {
+  for (const backingSize of [4, 4096]) {
+    const input = new Uint8ClampedArray(new ArrayBuffer(backingSize), backingSize - 4, 4);
+    input.set([0, 23, 179, 255]);
+    const result = restoreLarkSignature(input);
+    assert.equal(result.buffer.byteLength, input.byteLength);
+    assert.deepEqual(onWhite(renderLarkPc(result)), [0, 23, 179]);
+    if (process.env.UT_ALLOCATION_DIAGNOSTICS) {
+      t.diagnostic(`UT_ALLOCATION ${JSON.stringify({
+        id: 'allocation-20',
+        variant: backingSize === 4 ? 'control' : 'stress',
+        test: t.name,
+        demand: input.byteLength,
+        sizing: input.buffer.byteLength,
+        metric: 'bytes',
+        observed: result.buffer.byteLength,
+        status: 'completed',
+      })}`);
+    }
+  }
+});
+
 test('separates preprocessing G from PC and mobile rendering F', () => {
   const source = new Uint8ClampedArray([
     255, 255, 255, 255,
@@ -282,6 +342,7 @@ test('request state accepts image and recipe together or in either order', () =>
     now: 1,
   });
   assert.equal(imageFirst.status, 'waiting_recipe');
+  assert.equal(imageFirst.message, '已收到原图片，等待配置字符串（以 LSB1: 或 LSB2: 开头）。');
   const imageThenRecipe = mergeRequestState(imageFirst.state, {
     recipeTokens: [token],
     messageId: 'om_recipe',
@@ -619,8 +680,8 @@ test('strictly rejects recipe version mismatches and extra fields', () => {
     /缺少完整协议标记/,
   );
   assert.throws(
-    () => decodeSignatureRecipe(token.replace('LSB1:', 'LSB2:')),
-    /仅支持 V1，收到 V2/,
+    () => decodeSignatureRecipe(token.replace('LSB1:', 'LSB3:')),
+    { message: '切图参数无效：仅支持 V1 或 V2，收到 V3' },
   );
   const mutationIndex = 12;
   const replacement = token[mutationIndex] === 'A' ? 'B' : 'A';
@@ -649,6 +710,28 @@ test('decodes legacy LSB1 tokens with gamma 1.0', () => {
   const legacy =
     'LSB1:TFMBwQAAAQgAAACUBgQU1QAA13T-bhcKAAAAAP____8CAAEHBnujlNk';
   assert.equal(decodeSignatureRecipe(legacy).colorMappingGamma, 1);
+  assert.equal(decodeSignatureRecipe(legacy).colorRestoration, false);
+});
+
+test('preserves V1 wire bytes and encodes restoration as V2', () => {
+  const full = { x: 0, y: 0, width: 1, height: 1 };
+  const options = {
+    sourceWidth: 1, sourceHeight: 1, sourceFrames: 1, cols: 1, rows: 1,
+    crop: full, mode: 'plain', gapRatio: 0, colorMapping: true,
+    outputSize: 512, contentRect: full,
+  };
+  assert.equal(
+    encodeSignatureRecipe(createSignatureRecipe(options)),
+    'LSB1:TFMBVgAAAAEAAAABAQEAAAAA_____wAAAAAAAP____8CAAAAARoK7JI',
+  );
+  const restored = createSignatureRecipe({ ...options, colorRestoration: true });
+  const token = encodeSignatureRecipe(restored);
+  assert.equal(token.slice(0, 5), 'LSB2:');
+  assert.equal(token.length, 60);
+  assert.deepEqual(decodeSignatureRecipe(token), restored);
+  assert.throws(() => decodeSignatureRecipe(`LSB1:${token.slice(5)}`), {
+    message: '切图参数无效：协议标记与 payload 版本不一致',
+  });
 });
 
 test('round-trips quantized mapping gamma in unused LSB1 flag bits', () => {
@@ -1184,6 +1267,56 @@ test('downscales animated signature tiles before APNG encoding', async () => {
   assert.equal(decoded.frames.length, 2);
   assert.equal(decoded.loop, 0);
   assert.ok(uploadedTile.length < 10 * 1024 * 1024);
+});
+
+test('restoration keeps the original desktop colors in static tiles', async () => {
+  const darkBlue = [0, 23, 179];
+  const input = await sharp(Buffer.from([...darkBlue, 255]), {
+    raw: { width: 1, height: 1, channels: 4 },
+  }).png().toBuffer();
+  const tile = await renderTile(input, {
+    left: 0, top: 0, width: 1, height: 1, outputWidth: 1, outputHeight: 1,
+  }, { colorRestoration: true, colorMapping: true, colorMappingGamma: 3 });
+  const pixel = await sharp(tile).ensureAlpha().raw().toBuffer();
+  assert.deepEqual(onWhite(renderLarkPc(pixel)), darkBlue);
+});
+
+test('restoration keeps RGB and frame timing through GIF to APNG upload', async () => {
+  const colors = [[0, 23, 179], [51, 112, 255]];
+  const frames = colors.map((color, i) => ({
+    data: Uint8ClampedArray.from([...color, 255]),
+    delay: [80, 160][i],
+  }));
+  const blob = await encodeGifFrames({ width: 1, height: 1, frames, loop: 0 });
+  const input = Buffer.from(await blob.arrayBuffer());
+  const full = { x: 0, y: 0, width: 1, height: 1 };
+  const config = createSignatureRecipe({
+    sourceWidth: 1, sourceHeight: 1, sourceFrames: 2, cols: 1, rows: 1,
+    crop: full, mode: 'plain', gapRatio: 0, colorMapping: true,
+    colorRestoration: true, outputSize: 512, contentRect: full,
+  });
+  const sourceImage = await inspectSourceImage(input, config);
+  const workingDirectory = await mkdtemp(join(tmpdir(), 'lsb-restoration-'));
+  try {
+    await generateAndUploadTiles({
+      input, recipe: decodeSignatureRecipe(encodeSignatureRecipe(config)),
+      sourceImage, workingDirectory, profile: 'test-profile',
+      runLark: async (args) => {
+        const outputPath = args[args.indexOf('--file') + 1].slice('image='.length);
+        const tile = await readFile(join(workingDirectory, outputPath));
+        assert.equal(tile[25], 6); // PNG RGBA color type.
+        const decoded = await decodeImageBytes(tile, 'image/apng');
+        assert.equal(decoded.loop, 0);
+        assert.deepEqual(decoded.frames.map((frame) => frame.delay), [80, 160]);
+        assert.deepEqual(
+          decoded.frames.map((frame) => onWhite(renderLarkPc(frame.data))), colors,
+        );
+        return { data: { image_key: 'img_restored' } };
+      },
+    });
+  } finally {
+    await rm(workingDirectory, { recursive: true, force: true });
+  }
 });
 
 test('reduces long animations against the upload byte budget', () => {

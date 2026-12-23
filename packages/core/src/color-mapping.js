@@ -58,6 +58,56 @@ export function mapToLuminanceAlpha(
   return preprocessLarkSignature(source, output, gamma);
 }
 
+function channelError(target, background, tint) {
+  const upper = background + ((255 - background) * tint) / 255;
+  return Math.max(background - target, target - upper, 0) ** 2;
+}
+
+/**
+ * Invert the PC tint on white. With a white contribution of k, a channel can
+ * display [k, k + (255 - k) * tint / 255]. Project out-of-gamut targets onto
+ * these intervals and minimize squared RGB error over k.
+ */
+export function restoreLarkSignature(
+  source,
+  output = new Uint8ClampedArray(source.length),
+) {
+  assertRgbaBuffer(source, output);
+  const [tintR, tintG] = LARK_SIGNATURE_BLUE;
+  const error = (r, g, b, k) =>
+    channelError(r, k, tintR) + channelError(g, k, tintG) +
+    channelError(b, k, 255);
+  for (let i = 0; i < source.length; i += 4) {
+    const alpha = source[i + 3] / 255;
+    const r = 255 - (255 - source[i]) * alpha;
+    const g = 255 - (255 - source[i + 1]) * alpha;
+    const b = 255 - (255 - source[i + 2]) * alpha;
+    // Use the most opaque exact solution, keeping saturated tint colors opaque.
+    let k = Math.ceil(Math.max(
+      0, ((r - tintR) * 255) / (255 - tintR),
+      ((g - tintG) * 255) / (255 - tintG),
+    ));
+    if (k > Math.min(r, g, b)) {
+      // The sum of squared distances to these intervals is convex in k.
+      let low = 0;
+      let high = k;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (error(r, g, b, mid) <= error(r, g, b, mid + 1)) high = mid;
+        else low = mid + 1;
+      }
+      k = low;
+    }
+    const coverage = 255 - k;
+    const scale = coverage > 0 ? (255 * 255) / coverage : 0;
+    output[i] = Math.min(255, Math.max(0, Math.round((r - k) * scale / tintR)));
+    output[i + 1] = Math.min(255, Math.max(0, Math.round((g - k) * scale / tintG)));
+    output[i + 2] = Math.min(255, Math.max(0, Math.round((b - k) * scale / 255)));
+    output[i + 3] = coverage;
+  }
+  return output;
+}
+
 function assertColor(color) {
   if (
     !Array.isArray(color) ||
@@ -69,7 +119,7 @@ function assertColor(color) {
 }
 
 /**
- * F_PC(G(P)): PC keeps G's grayscale RGB and multiplies it by the Lark tint.
+ * F_PC(G(P)): PC multiplies the preprocessed RGB by the Lark tint.
  * Alpha is preserved. The browser background performs the final compositing.
  */
 export function renderLarkPc(

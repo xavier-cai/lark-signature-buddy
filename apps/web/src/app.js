@@ -19,6 +19,7 @@ import {
   preprocessLarkSignature,
   renderLarkMobile,
   renderLarkPc,
+  restoreLarkSignature,
 } from '@lark-signature-buddy/core/color-mapping';
 import {
   FRAME_OPTION_GAP,
@@ -52,6 +53,7 @@ const frameSection = document.querySelector('#frame-section');
 const frameCount = document.querySelector('#frame-count');
 const framePicker = document.querySelector('#frame-picker');
 const colorMappingInput = document.querySelector('#color-mapping');
+const colorRestorationInput = document.querySelector('#color-restoration');
 const mappingGammaInput = document.querySelector('#mapping-gamma');
 const mappingGammaOutput = document.querySelector('#mapping-gamma-output');
 const previewGapRatioInput = document.querySelector('#preview-gap-ratio');
@@ -90,6 +92,7 @@ const state = {
   uploadGeneration: 0,
   colorMapping: true,
   colorMappingGamma: DEFAULT_COLOR_MAPPING_GAMMA,
+  colorRestoration: false,
   previewActualSize: true,
   previewMask: true,
   previewPlatform: 'pc',
@@ -181,11 +184,13 @@ function sourceForFrame(index = state.selectedFrame, effect = 'original') {
       state.preprocessedFrameData = new Uint8ClampedArray(frame.data.length);
       state.maskedFrameData = new Uint8ClampedArray(frame.data.length);
     }
-    const preprocessed = preprocessLarkSignature(
-      frame.data,
-      state.preprocessedFrameData,
-      state.colorMappingGamma,
-    );
+    const preprocessed = state.colorRestoration
+      ? restoreLarkSignature(frame.data, state.preprocessedFrameData)
+      : preprocessLarkSignature(
+        frame.data,
+        state.preprocessedFrameData,
+        state.colorMappingGamma,
+      );
     frameData = effect === 'mobile'
       ? renderLarkMobile(
         preprocessed,
@@ -746,6 +751,7 @@ function currentRecipeToken() {
       gapRatio: state.precutGapRatio,
       colorMapping: state.colorMapping,
       colorMappingGamma: state.colorMappingGamma,
+      colorRestoration: state.colorRestoration,
       outputSize: LEGACY_OUTPUT_SIZE,
       contentRect: {
         x: 0,
@@ -814,6 +820,14 @@ colorMappingInput.addEventListener('change', () => {
 mappingGammaInput.addEventListener('input', () => {
   state.colorMappingGamma = Number(mappingGammaInput.value) / 100;
   mappingGammaOutput.textContent = state.colorMappingGamma.toFixed(2);
+  if (state.image) renderOutputPreview();
+});
+colorRestorationInput.addEventListener('change', () => {
+  state.colorRestoration = colorRestorationInput.checked;
+  colorRestorationInput.closest('.switch-control').querySelector('em')
+    .textContent = state.colorRestoration ? '开启' : '关闭';
+  colorMappingInput.disabled = state.colorRestoration;
+  mappingGammaInput.disabled = state.colorRestoration;
   if (state.image) renderOutputPreview();
 });
 previewMaskInput.addEventListener('change', () => {

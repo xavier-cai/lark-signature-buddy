@@ -60,6 +60,10 @@ test('build creates a self-contained static application', async () => {
   assert.match(output, /<details class="advanced-settings">/);
   assert.doesNotMatch(output, /<details class="advanced-settings" open>/);
   assert.match(output, /id="color-mapping"/);
+  assert.equal(
+    output.match(/<input id="color-restoration"[^>]*>/)?.[0],
+    '<input id="color-restoration" type="checkbox" />',
+  );
   assert.match(
     output,
     /id="mapping-gamma"[^>]*min="0"[^>]*max="300"[^>]*step="10"[^>]*value="100"/,

@@ -15,7 +15,10 @@ import process from 'node:process';
 
 import sharp from 'sharp';
 
-import { preprocessLarkSignature } from '@lark-signature-buddy/core/color-mapping';
+import {
+  preprocessLarkSignature,
+  restoreLarkSignature,
+} from '@lark-signature-buddy/core/color-mapping';
 import { buildTileSpecs } from '@lark-signature-buddy/core/tiles';
 import { streamAnimationFrames } from './animation-source.js';
 import { createApngWriter } from './apng-stream.js';
@@ -43,8 +46,7 @@ async function renderAnimationFrame(
   frame,
   decoded,
   spec,
-  colorMapping,
-  colorMappingGamma,
+  transformColors,
 ) {
   const data = await sharp(Buffer.from(
     frame.data.buffer,
@@ -76,9 +78,7 @@ async function renderAnimationFrame(
     data.byteLength,
   );
   return {
-    data: colorMapping
-      ? preprocessLarkSignature(rgba, undefined, colorMappingGamma)
-      : rgba,
+    data: transformColors ? transformColors(rgba) : rgba,
     delay: frame.delay,
   };
 }
@@ -101,16 +101,13 @@ export async function renderTile(input, spec, animation = {}) {
       fit: 'fill',
       kernel: sharp.kernel.lanczos3,
     });
-  if (animation.colorMapping) {
+  const transformColors = tileColorTransform(animation);
+  if (transformColors) {
     const { data } = await pipeline
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
-    return sharp(Buffer.from(preprocessLarkSignature(
-      data,
-      undefined,
-      animation.colorMappingGamma,
-    )), {
+    return sharp(Buffer.from(transformColors(data)), {
       raw: {
         width: spec.outputWidth,
         height: spec.outputHeight,
@@ -119,6 +116,14 @@ export async function renderTile(input, spec, animation = {}) {
     }).png().toBuffer();
   }
   return pipeline.png().toBuffer();
+}
+
+function tileColorTransform({ colorRestoration, colorMapping, colorMappingGamma }) {
+  if (colorRestoration) return restoreLarkSignature;
+  if (colorMapping) {
+    return (rgba) => preprocessLarkSignature(rgba, undefined, colorMappingGamma);
+  }
+  return null;
 }
 
 function imageKeyFromResponse(response) {
@@ -159,9 +164,10 @@ async function renderAnimationTiles({
   sourceImage,
   specs,
   paths,
-  colorMapping,
-  colorMappingGamma,
+  colorOptions,
 }) {
+  const transformColors = tileColorTransform(colorOptions);
+  const grayscale = colorOptions.colorMapping && !colorOptions.colorRestoration;
   const writers = [];
   try {
     for (let index = 0; index < specs.length; index += 1) {
@@ -172,9 +178,9 @@ async function renderAnimationTiles({
         height: spec.outputHeight,
         frameCount: sourceImage.pages,
         loop: sourceImage.loop,
-        indexedAlpha: colorMapping && sourceImage.format === 'gif',
-        grayscaleAlpha: colorMapping && sourceImage.format !== 'gif',
-        gamma: colorMappingGamma,
+        indexedAlpha: grayscale && sourceImage.format === 'gif',
+        grayscaleAlpha: grayscale && sourceImage.format !== 'gif',
+        gamma: colorOptions.colorMappingGamma,
         maxBytes: MAX_UPLOAD_BYTES,
       }));
     }
@@ -187,8 +193,7 @@ async function renderAnimationTiles({
             frame,
             sourceImage,
             spec,
-            colorMapping,
-            colorMappingGamma,
+            transformColors,
           );
           await writers[index].appendFrame(rendered);
         },
@@ -215,6 +220,7 @@ export async function generateAndUploadTiles({
     ...sourceImage,
     colorMapping: recipe.colorMapping,
     colorMappingGamma: recipe.colorMappingGamma,
+    colorRestoration: recipe.colorRestoration,
   };
   const stagingRoot = uploadStagingRoot(workingDirectory);
   await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
@@ -292,8 +298,7 @@ export async function generateAndUploadTiles({
         sourceImage,
         specs,
         paths,
-        colorMapping: recipe.colorMapping,
-        colorMappingGamma: recipe.colorMappingGamma,
+        colorOptions: renderOptions,
       });
     } else {
       await renderStaticTiles();
