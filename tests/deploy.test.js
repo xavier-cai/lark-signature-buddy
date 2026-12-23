@@ -10,7 +10,8 @@ const execFileAsync = promisify(execFile);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
 test('systemd installer renders a portable unit from the current clone', async () => {
-  const larkCliPath = await realpath('/bin/true');
+  // The installer resolves the parent directory and preserves the command name.
+  const larkCliPath = join(await realpath('/bin'), 'true');
   const { stdout } = await execFileAsync(
     'bash',
     [
@@ -43,9 +44,9 @@ test('systemd installer renders a portable unit from the current clone', async (
     stdout,
     /Environment="LARK_SIGNATURE_BUDDY_REQUEST_TTL_MS=123456"/,
   );
-  assert.match(
-    stdout,
-    new RegExp(`Environment="LARK_SIGNATURE_BUDDY_LARK_CLI=${larkCliPath}"`),
+  assert.equal(
+    stdout.split('\n').find((line) => line.startsWith('Environment="LARK_SIGNATURE_BUDDY_LARK_CLI=')),
+    `Environment="LARK_SIGNATURE_BUDDY_LARK_CLI=${larkCliPath}"`,
   );
   assert.doesNotMatch(stdout, /PROFILE=image-buddy/);
 });
