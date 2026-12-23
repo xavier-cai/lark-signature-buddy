@@ -27,7 +27,7 @@ export function mergeRequestState(
     return {
       state: retainedState,
       status: 'invalid',
-      message: '未识别到原图片或配置字符串，请发送图片和以 LSB1: 开头的配置字符串。',
+      message: '未识别到原图片或配置字符串，请发送图片和以 LSB1: 或 LSB2: 开头的配置字符串。',
     };
   }
 
@@ -55,7 +55,7 @@ export function mergeRequestState(
     return {
       state,
       status: 'waiting_recipe',
-      message: '已收到原图片，等待配置字符串（以 LSB1: 开头）。',
+      message: '已收到原图片，等待配置字符串（以 LSB1: 或 LSB2: 开头）。',
     };
   }
   return {

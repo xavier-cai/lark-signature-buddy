@@ -134,9 +134,9 @@ GitHub Pages.
 
 ## Protocol compatibility
 
-This rewrite deliberately has no compatibility layer. It accepts only the
-`LSB1:` recipe described in [docs/protocol.md](docs/protocol.md). Transport
-images produced by earlier Image Buddy builds, including `IB4:`, are rejected.
+The bot accepts `LSB1:` recipes for the original behavior and `LSB2:` recipes
+when color restoration is enabled; see [docs/protocol.md](docs/protocol.md).
+Older Image Buddy transport images, including `IB4:`, are rejected.
 
 ## Development
 
